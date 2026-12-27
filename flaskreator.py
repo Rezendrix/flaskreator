@@ -11,6 +11,8 @@ def main() -> None:
     create_directories()
     create_style_css()
     create_templates()
+    create_extensions()
+    create_blueprint_emprestimos()
     create_blueprint_notas()
     create_database_manager()
     return None
@@ -20,74 +22,40 @@ def main() -> None:
 def create_app_file(filename : str = 'app.py') -> None:
     with open(filename, mode="w", encoding='utf-8') as f:
         f.write(
-"""from flask import Blueprint, current_app, Flask, flash, g, redirect, render_template, request, url_for
+"""
+from flask import current_app, Flask, flash, redirect, render_template, request, url_for
 from flask_wtf.csrf import CSRFProtect
-import sqlite3
+
+from extensions import db
 
 from bp_notas.routes import notas  
-from DBManager import DBManager
+from bp_emprestimos.routes import bp_emprestimos
 
 app = Flask(__name__.split('.')[0])
 app.secret_key = 'Minha Super Chave Secreta'
+app.config['db_path'] = 'users.db'
 csrf = CSRFProtect(app)
+
+db.init_app(app)
+
 app.register_blueprint(notas, url_prefix='/notas')
-
-
-###########################################################
-# Banco de dados
-
-def _get_flask_g_conn() -> sqlite3.Connection | None:
-    '''Obtém a conexão do objeto g do Flask, caso exista.'''
-    return g.get("_sqlite_conn")
-
-def _set_flask_g_conn(conn: sqlite3.Connection | None) -> None:
-    '''Armazena uma conexão no objeto g do Flask.'''
-    if conn is None:
-        g.pop("_sqlite_conn", None)
-    else:
-        g._sqlite_conn = conn
-
-
-def init_db(app: Flask, db_path: str = "users.db") -> None:
-    db_manager = DBManager(get_injected_conn=_get_flask_g_conn, 
-                           set_injected_conn=_set_flask_g_conn,
-                           db_path=db_path)
-    app.extensions["db_manager"] = db_manager
-
-    '''@app.teardown_appcontext - Chama a função close_db na aplicação após cada request
-    para remover a conexão do banco do objeto g.'''
-    @app.teardown_appcontext
-    def close_db(_exception: BaseException | None = None) -> None:
-        db_manager.close_injected_connection()
-
-
-# Função para obter o DBManager dentro do contexto da requisição
-def get_db() -> DBManager:
-    return current_app.extensions["db_manager"]
-
-
-# Banco FIM
-############################################################
-
-
-init_db(app, "users.db")
-
+app.register_blueprint(bp_emprestimos)
 
 @app.route("/cfgdb/")
 def cfgdb():
-    db = get_db()
-
     db.create_table_usuarios()
     db.create_table_books()
     db.create_table_autores()
     db.create_table_book_autores()
+    db.create_table_book_copies()
+    db.create_table_emprestimos()
+    db.create_index_idx_loans_active_copy()
     
     db.add_test_users()
     db.add_test_autors()
     db.add_test_books()
     db.add_test_book_autores()
 
-    print('cheguei até aqui.')
     return redirect(url_for('index'))
 
 
@@ -103,7 +71,7 @@ def index(name = None):
 def teste(id):
     if request.method == 'POST':
         return "POSTEI"
-    db = get_db()
+    
     teste = db.get_connection().execute(
         "SELECT username FROM users WHERE id = ?", (id,),).fetchone()
     print(teste["username"])
@@ -120,7 +88,7 @@ def user():
         perfil = request.form.get('perfil')
         password = request.form.get('password')
 
-        db = get_db()
+        
         ok, mensagem = db.add_user(nome_completo, username, email, perfil, password)
         if not ok:
             flash(mensagem, "danger")
@@ -128,7 +96,7 @@ def user():
         
         flash(mensagem, "success")
         return redirect(url_for('user'))
-    db=get_db()
+    
     users = db.find_usuarios()
     return render_template('users.html', users=users)
 
@@ -171,8 +139,9 @@ def user_pesquisa():
 
     #print(sql)
 
-    db = get_db()
-    resultados = db.get_connection().execute(sql, parametros).fetchall()
+    with app.app_context():
+        
+        resultados = db.get_connection().execute(sql, parametros).fetchall()
 
 
     filtros = {
@@ -188,7 +157,7 @@ def user_pesquisa():
 @app.route("/user/edit/<int:id>", methods=['GET', 'POST'])
 def edit_user(id):
     if request.method == 'POST':
-        db = get_db()
+        
         nome_completo = request.form.get('nome_completo')
         username = request.form.get('username')
         email = request.form.get('email')
@@ -200,9 +169,9 @@ def edit_user(id):
             flash(mensagem, 'danger')
             return redirect(url_for('user'))
         flash(mensagem, 'success')
-        db = get_db()
+        
         return redirect(url_for('user'))
-    db = get_db()
+    
     user_to_edit = db.find_user_by_id(id)
     users = db.find_usuarios()
     return render_template('users.html', users=users, user_to_edit=user_to_edit)
@@ -212,7 +181,7 @@ def edit_user(id):
 
 @app.route("/user/delete/<int:id>", methods=['GET'])
 def delete_user(id):
-    db = get_db()
+    
     ok, mensagem = db.delete_user(id)
     if not ok:
         flash(mensagem, 'danger')
@@ -231,12 +200,12 @@ def books():
         editora = request.form.get('editora')
         ano = request.form.get('ano')
         
-        db = get_db()
+        
         status, mensagem = db.add_book(titulo, autor, edicao, editora, ano)
         if status:
             flash(f"{status} - {mensagem}", 'success')
             return redirect(url_for('books'))
-    db = get_db()
+    
     books = db.find_books()
     return render_template('books.html', books=books)
 
@@ -244,7 +213,7 @@ def books():
 @app.route("/books/edit/<int:id>", methods=['GET', 'POST'])
 def edit_book(id):
     if request.method == 'POST':
-        db = get_db()
+        
         titulo = request.form.get('titulo')
         autor = request.form.get('autor')
         edicao = request.form.get('edicao')
@@ -257,7 +226,7 @@ def edit_book(id):
         db.edit_book(titulo, autor, edicao, editora, ano, id)
         flash(f"Livro {{ titulo }} editado com sucesso!", 'success')
         return redirect(url_for('books'))
-    db = get_db()
+    
     book_to_edit = db.find_book_by_id(id)
     books = db.find_books()
     return render_template('books.html', books=books, book_to_edit=book_to_edit)
@@ -266,7 +235,7 @@ def edit_book(id):
     
 @app.route("/books/delete/<int:id>", methods=['GET'])
 def delete_book(id):
-    db = get_db()
+    
     db.delete_book(id)
     flash(f"Livro com id={{ id }} deletado com sucesso!", 'success')
     return redirect(url_for('books'))
@@ -281,9 +250,59 @@ def logo():
 if __name__ == "__main__":
     app.run(debug=True)
 
+
 """)
     print("app.py criado com sucesso.")
     return None
+
+
+
+def create_extensions() -> None:
+    with open('extensions.py', "w", encoding="utf-8") as f:
+        f.write(
+"""
+from DBManager import DBManager
+
+db = DBManager('users.db')
+"""
+)
+        print("extensions.py criado com sucesso!")
+
+
+def create_blueprint_emprestimos() -> None:
+    with open('bp_emprestimos/routes.py', "w", encoding="utf-8") as f:
+        f.write(
+"""from flask import Blueprint, jsonify, render_template, request
+from extensions import db
+
+bp_emprestimos = Blueprint('bp_emprestimos', __name__, url_prefix='/emprestimos', template_folder='templates')
+
+
+@bp_emprestimos.get('/')
+def emprestar():
+    users = db.find_usuarios()
+    return render_template('bp_emprestimos/emprestar.html', users=users)
+
+
+@bp_emprestimos.post('/')
+def criar_usuario():
+    dados = request.get_json(silent=True) or {}
+    nome = (dados.get('nome') or '').strip()
+    email = (dados.get('email') or '').strip()
+
+    if not nome or not email:
+        return jsonify({'erro': 'nome e email são obrigatórios'}), 400
+
+    novo_id = db.execute(
+        'INSERT INTO usuarios (nome, email) VALUES (?, ?)',
+        (nome, email),
+    )
+    usuario = db.fetch_one('SELECT id, nome, email FROM usuarios WHERE id = ?', (novo_id,))
+    return jsonify(usuario), 201
+
+"""
+)
+        print('Blueprint emprestimos criado com sucesso!')
 
 
 
@@ -307,7 +326,7 @@ def index():
 
 
 def create_directories() -> None:
-    directories = ['templates', 'static/css', 'static/js', 'static/img', 'bp_notas/templates/bp_notas']
+    directories = ['templates', 'static/css', 'static/js', 'static/img', 'bp_notas/templates/bp_notas', 'bp_emprestimos/templates/bp_emprestimos']
     for directory in directories:
         os.makedirs(directory, exist_ok=True)
         print(f"{ directory } criado com sucesso. ")
@@ -336,6 +355,7 @@ def create_templates() -> None:
     create_template_users()
     create_template_users_pesquisa()
     create_template_notas()
+    create_template_emprestar()
     return None
 
 
@@ -396,7 +416,7 @@ def create_template_base() -> None:
                             </a>
                         <ul class="dropdown-menu">
                             <li><a class="dropdown-item" href="{{ url_for('books') }}">Todos os livros</a></li>
-                            <li><a class="dropdown-item" href="#">Another action</a></li>
+                            <li><a class="dropdown-item" href="{{ url_for('bp_emprestimos.emprestar')}}">Emprestar Livro</a></li>
                             <li><hr class="dropdown-divider"></li>
                             <li><a class="dropdown-item" href="#">Something else here</a></li>
                         </ul>
@@ -745,6 +765,7 @@ def create_template_users_pesquisa() -> None:
                 <th>Username</th>
                 <th>E-mail</th>
                 <th>Perfil</th>
+                <th>Emprestar</th>
                 <th>Editar</th>
                 <th>Excluir</th>
             </tr>
@@ -757,6 +778,13 @@ def create_template_users_pesquisa() -> None:
                 <td> {{ user.username }} </td>
                 <td> {{ user.email }} </td>
                 <td> {{ user.perfil }} </td>
+                <td>
+                    <a href="{{ url_for('bp_emprestimos.emprestar') }}">
+                        <span class="material-symbols-outlined">
+                            book_2
+                        </span>
+                    </a>
+                </td>
                 <td>
                     <a href="{{ url_for('user') }}edit/{{ user.id }}">
                         <span class="material-symbols-outlined">
@@ -823,6 +851,119 @@ def create_template_notas() -> None:
 
 
 
+def create_template_emprestar() -> None:
+    with open('bp_emprestimos/templates/bp_emprestimos/emprestar.html', 'w', encoding='utf-8') as f:
+        f.write(
+"""{% extends "base.html" %}
+{% block title %}Emprestar{% endblock %}
+{% block body %}
+
+
+    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
+    <h1>Emprestar</h1>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+            <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+        {% endif %}
+    {% endwith %}
+
+    <hr>
+
+    <form method="POST" action="{{ url_for('edit_user', id=user_to_edit.id ) if user_to_edit else '/user/' }}">
+
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+        
+        {% if user_to_edit %}
+            <input type="hidden" value="{{ user_to_edit.id if user_to_edit else '' }}">
+        {% endif %}
+        <div class="mb-3">
+            <label for="nome_completo" class="form-label">Nome completo:</label>
+            <input type="text" class="form-control" id="nome_completo" name='nome_completo' value="{{ user_to_edit.nome_completo if user_to_edit else '' }}">
+        </div>
+        <div class="mb-3">
+            <label for="username" class="form-label">Username:</label>
+            <input type="text" class="form-control" id="username" name='username' value="{{ user_to_edit.username if user_to_edit else '' }}" required>
+        </div>
+        <div class="mb-3">
+            <label for="email" class="form-label">E-mail:</label>
+            <input type="text" class="form-control" id="email" name='email' value="{{ user_to_edit.email if user_to_edit else '' }}" required>
+        </div>
+        <div class="mb-3">
+            <label for="perfil" class="form-label">Perfil:</label>
+            <select class="form-select form-select-lg mb-3" id="perfil" name="perfil" aria-label="Large select example" required>
+                <option value="">Selecione...</option> 
+                <option>Usuário</option> 
+                <option>Bibliotecário</option> 
+            </select>
+        </div>
+        <div class="mb-3">
+            <label for="password" class="form-label">Senha:</label>
+            <input type="text" class="form-control" id="password" name='password' required>
+        </div>
+        
+        <button type="submit" class="btn btn-primary">{{ 'Update' if user_to_edit else 'Submit' }}</button>
+    </form>
+
+
+    <hr>
+    <input class="form-control" id="myInput" type="text" placeholder="Search..">
+    <table class="table table-striped table-hover table-bordered">
+        <thead class="table-dark">
+            <tr>
+                <th>id</th>
+                <th>Nome</th>
+                <th>Nome de usuário</th>
+                <th>Perfil</th>
+                <th>Email</th>
+                <th>Editar</th>
+                <th>Excluir</th>
+            </tr>
+        </thead>
+        <tbody id="myTable">
+            {% for user in users %}
+            <tr>
+                <td> {{ user.id }} </td>
+                <td> {{ user.nome_completo }} </td>
+                <td> {{ user.username }} </td>
+                <td> {{ user.perfil }} </td>
+                <td> {{ user.email }} </td>
+                <td>
+                    <a href="{{ url_for('user') }}edit/{{ user.id }}">
+                        <span class="material-symbols-outlined">
+                            edit
+                        </span>
+                    </a>
+                </td>
+                <td>
+                    <a href="{{ url_for('user') }}delete/{{ user.id }}">
+                        <span class="material-symbols-outlined">
+                            delete
+                        </span>
+                    </a>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+
+    <script>
+        $(document).ready(function(){
+        $("#myInput").on("keyup", function() {
+            var value = $(this).val().toLowerCase();
+            $("#myTable tr").filter(function() {
+            $(this).toggle($(this).text().toLowerCase().indexOf(value) > -1)
+            });
+        });
+        });
+    </script>
+{% endblock %}
+"""
+    )
+    print("bp_emprestimos/templates/bp_emprestimos/emprestar.html criado com sucesso.")
+    return None
 
 
 

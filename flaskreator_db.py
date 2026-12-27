@@ -2,38 +2,32 @@
 
 def create_database_manager() -> None:
     with open('DBManager.py', "w", encoding='utf-8') as f:
-        f.write(
-"""import sqlite3
+        f.write("""
+import sqlite3
+from flask import Flask, g
 from contextlib import contextmanager
 from typing import Callable, Generator
 from contextlib import closing
 from werkzeug.security import generate_password_hash
 
-''' https://typing.python.org/en/latest/spec/callables.html#callable
-The Callable special form can be used to specify the signature of a 
-function within a type expression. 
-The syntax is Callable[[Param1Type, Param2Type], ReturnType]'''
-ConnectionGetter = Callable[[], sqlite3.Connection | None]
-ConnectionSetter = Callable[[sqlite3.Connection | None], None]
-
 
 class DBManager:
-    def __init__(self, 
-                 get_injected_conn : ConnectionGetter, 
-                 set_injected_conn : ConnectionSetter , 
-                 db_path: str = "usuarios.db"):
-        '''Injeta as funções que fornecem as conexões.'''
-        self.db_path: str = db_path
-        self._get_injected_conn = get_injected_conn
-        self._set_injected_conn = set_injected_conn
+    def __init__(self, db_path : str, g_key: str = "_sqlite_conn"):
+        self.db_path = db_path
+        self.g_key = g_key
+
+
+    def init_app(self, app: Flask) -> None:
+        '''Registra o fechamento automático da conexão ao fim de cada requisição.'''
+        app.teardown_appcontext(self.close_connection)
 
 
     def get_connection(self) -> sqlite3.Connection:
         '''Reutiliza a conexção de injetada ou caso não exista abre uma nova.'''
-        conn = self._get_injected_conn()
+        conn = g.get(self.g_key)
         if conn is None:
             conn = self.create_connection()
-            self._set_injected_conn(conn)
+            setattr(g, self.g_key, conn)
             print("Nova conexão criada.")
         else:
             print("Conexão reutilizada.")
@@ -46,6 +40,14 @@ class DBManager:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
         return conn
+
+
+    def close_connection(self, error: BaseException | None = None) -> None:
+        conn = g.pop(self.g_key, None)
+        if conn is not None:
+            conn.close()
+            print('Conexão fechada.')
+
     
 
     @contextmanager
@@ -60,17 +62,7 @@ class DBManager:
         except Exception:
             conn.rollback()
             raise
-        finally:
-            cursor.close()
 
-
-    def close_injected_connection(self) -> None:
-        '''Fecha a conexão e seta a conexão injetada para None.'''
-        conn = self._get_injected_conn()
-        if conn is not None:
-            conn.close()
-            self._set_injected_conn(None)
-            print("Conexão encerrada.")
     
 
     def create_table_usuarios(self) -> None:
@@ -92,6 +84,7 @@ class DBManager:
                 );
                 '''
             )
+            print('Tabela usuarios criada com sucesso!')
         except sqlite3.Error as e:
             print(f"Erro ao criar tabela usuarios: {e}")
         return None
@@ -240,6 +233,7 @@ class DBManager:
                 );
                 '''
             )
+            print('Tabela autores criada com sucesso!')
         except sqlite3.Error as e:
             print(f"Erro ao criar tabela autores: {e}")
         return None
@@ -249,16 +243,10 @@ class DBManager:
         try:
             conn = self.get_connection()
             cursor = conn.cursor()
-            data = [(   
-                        'J. R.R. Tolkien', 
-                    ),
-                    (   
-                        'Phillip K. Dickens', 
-                    ),
-                    (   
-                        'Antoine de Saint\\'Exupery', 
-                    )
-                   ]
+            data = [('J. R.R. Tolkien',),
+                    ('Phillip K. Dickens',),
+                    ('Antoine de Saint\\'Exupery',)
+                    ]
             cursor.executemany(
                 '''INSERT INTO autores 
                         (nome) 
@@ -340,6 +328,7 @@ class DBManager:
                 );
                 '''
             )
+            print('Tabela books criada com sucesso!')
         except sqlite3.Error as e:
             print(f"Erro ao criar tabela livros: { e }")
         return None
@@ -475,6 +464,7 @@ class DBManager:
                 );
                 '''
             )
+            print('Tabela book_autores criada com sucesso!')
         except sqlite3.Error as e:
             print(f"Erro ao criar tabela livros_autores: { e }")
         return None
@@ -500,6 +490,77 @@ class DBManager:
         
 
 
+    def create_table_book_copies(self) -> None:
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute('DROP TABLE IF EXISTS book_copies')
+            cursor.execute(
+                '''
+                    CREATE TABLE IF NOT EXISTS book_copies (
+                        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                        book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE RESTRICT,
+                        qrcode       TEXT     NOT NULL UNIQUE,
+                        condicao     TEXT     NOT NULL DEFAULT 'good' 
+                                            CHECK (condicao IN ('novo', 'bom', 'desgastado', 'danificado')),
+                        status        TEXT    NOT NULL DEFAULT 'disponível'
+                                            CHECK (status IN ('disponível', 'emprestado', 'reservado', 'perdido')),
+                        created_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+                    );
+                '''
+            )
+            print('Tabela book_copies criada com sucesso!')
+        except sqlite3.Error as e:
+            print(f"Erro ao criar tabela book_copies: { e }")
+        return None      
+
+        
+
+        
+    def create_table_emprestimos(self) -> None:
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute('DROP TABLE IF EXISTS emprestimos')
+            cursor.execute(
+                '''
+                    CREATE TABLE IF NOT EXISTS emprestimos (
+                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                    copy_id       INTEGER NOT NULL REFERENCES book_copies(id) ON DELETE RESTRICT,
+                    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+                    loaned_at     TEXT    NOT NULL DEFAULT (datetime('now')),
+                    due_at        TEXT    NOT NULL,
+                    returned_at   TEXT,
+                    renewals      INTEGER NOT NULL DEFAULT 0 CHECK (renewals >= 0),
+                    fine_cents    INTEGER NOT NULL DEFAULT 0 CHECK (fine_cents >= 0),
+                    CHECK (returned_at IS NULL OR returned_at >= loaned_at)
+                );
+                '''
+            )
+            print('Tabela emprestimos criada com sucesso!')
+        except sqlite3.Error as e:
+            print(f"Erro ao criar tabela emprestimos: { e }")
+        return None  
+
+        
+    def create_index_idx_loans_active_copy(self) -> None:
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                '''
+                    -- Garante no máximo 1 empréstimo ativo por exemplar físico
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_loans_active_copy
+                        ON emprestimos(copy_id)
+                        WHERE returned_at IS NULL;
+                '''
+            )
+            print('Índice create_index_idx_loans_active_copy criado com sucesso!')
+        except sqlite3.Error as e:
+            print(f"Erro ao criar índice create_index_idx_loans_active_copy: { e }")
+        return None  
+
+
 
 if __name__ == '__main__':
     db = DBManager()
@@ -508,10 +569,15 @@ if __name__ == '__main__':
     db.create_table_usuarios()
     db.create_table_books()
     db.create_table_autores()
+    db.create_table_book_autores()
+    db.create_table_book_copies()
+    db.create_table_emprestimos()
+    db.create_index_idx_loans_active_copy()
     
     db.add_test_users()
     db.add_test_autors()
     db.add_test_books()
+    db.add_test_book_autores()
 """
 )
     print("DBManager.py criado com sucesso.")
