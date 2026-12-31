@@ -3,6 +3,7 @@
 def create_database_manager() -> None:
     with open('DBManager.py', "w", encoding='utf-8') as f:
         f.write("""
+
 import sqlite3
 from flask import Flask, g
 from contextlib import contextmanager
@@ -309,6 +310,17 @@ class DBManager:
             return(False, f"Erro: { e }")
         return None
 
+        
+    def find_autores(self) -> sqlite3.Row | None:
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute('''SELECT id, nome FROM autores;''')
+            autores = cursor.fetchall()
+        except sqlite3.Error as e:
+            print(f"Erro: {e}")
+        return autores
+
 
     def create_table_books(self) -> None:
         try:
@@ -352,7 +364,7 @@ class DBManager:
                     
                     ]
             cursor.executemany(
-                '''INSERT INTO books (isbn, titulo, edicao, editora, ano) 
+                '''INSERT INTO books (isbn, titulo, editora, edicao, ano) 
                 VALUES (?, ?, ?, ?, ?)''', data
             )
             conn.commit()
@@ -384,7 +396,7 @@ class DBManager:
             cursor.execute(
                 '''
                 UPDATE books SET isbn=?, titulo=?, editora=?, edicao=?, ano=? WHERE id = ? 
-                ''', (isbn, titulo, edicao, editora, ano, id)
+                ''', (isbn, titulo, editora, edicao, ano, id)
             )
             conn.commit()
             return True, f"Livro { titulo } editado com sucesso!"
@@ -416,10 +428,23 @@ class DBManager:
             cursor = conn.cursor()
             cursor.execute(
             '''
-                SELECT b.id, b.isbn, b.titulo, b.editora, b.edicao, b.ano, a.nome 
+                SELECT
+                    b.id,
+                    b.isbn,
+                    b.titulo,
+                    b.editora,
+                    b.edicao,
+                    b.ano,
+                    a.nome,
+                    COUNT(DISTINCT bc.id) AS nr_copias,
+                    COUNT(bc.id) FILTER (WHERE bc.status = 'disponível') AS copias_disponiveis,
+                    COUNT(DISTINCT bc.id) FILTER (WHERE bc.status IS NOT 'disponível') AS copias_indisponiveis
                 FROM books b
-                LEFT JOIN book_autores ba on b.id = ba.book_id
-                LEFT JOIN autores a on a.id = ba.autor_id
+                    LEFT JOIN book_autores ba ON b.id = ba.book_id
+                    LEFT JOIN autores a ON a.id = ba.autor_id
+                    LEFT JOIN book_copies bc ON b.id = bc.book_id
+                GROUP BY b.id, a.id
+                ORDER BY b.id;
             ''')
             
             # SELECT * FROM books')
@@ -436,10 +461,10 @@ class DBManager:
             cursor = conn.cursor()
             cursor.execute(
             '''
-                SELECT b.id, b.isbn, b.titulo, b.editora, b.edicao, b.ano, a.nome 
+                SELECT b.id, b.isbn, b.titulo, b.editora, b.edicao, b.ano, a.nome as autor
                 FROM books b
-                LEFT JOIN book_autores ba on b.id = ba.book_id
-                LEFT JOIN autores a on a.id = ba.autor_id
+                    LEFT JOIN book_autores ba on b.id = ba.book_id
+                    LEFT JOIN autores a on a.id = ba.autor_id
                 WHERE b.id = ?
             ''', (id,))
             book_data = cursor.fetchone()
@@ -500,7 +525,7 @@ class DBManager:
                     CREATE TABLE IF NOT EXISTS book_copies (
                         id            INTEGER PRIMARY KEY AUTOINCREMENT,
                         book_id       INTEGER NOT NULL REFERENCES books(id) ON DELETE RESTRICT,
-                        qrcode       TEXT     NOT NULL UNIQUE,
+                        qr_code       TEXT     NOT NULL UNIQUE,
                         condicao     TEXT     NOT NULL DEFAULT 'good' 
                                             CHECK (condicao IN ('novo', 'bom', 'desgastado', 'danificado')),
                         status        TEXT    NOT NULL DEFAULT 'disponível'
@@ -515,6 +540,21 @@ class DBManager:
         return None      
 
         
+    def add_book_copy(self, book_id : str, qr_code :  str, condicao : str, status : str, titulo : str = 'Título não fornecido') -> bool:
+        try:
+            conn = self.get_connection()
+            cursor = conn.cursor()
+            cursor.execute(
+                '''
+                    INSERT INTO book_copies (book_id, qr_code, condicao, status)
+                    VALUES (?, ?, ?, ?)
+                ''', (book_id, qr_code, condicao, status)
+            )
+            conn.commit()
+            return True, f"Cópia do livro '{ titulo }' cadastrado com sucesso!"
+        except sqlite3.Error as e:
+            print(f"Erro ao criar adicionar cópia do livro '{ titulo }': { e }")
+            return(False, f"Erro: { e }")
 
         
     def create_table_emprestimos(self) -> None:
@@ -578,6 +618,7 @@ if __name__ == '__main__':
     db.add_test_autors()
     db.add_test_books()
     db.add_test_book_autores()
+
 """
 )
     print("DBManager.py criado com sucesso.")
